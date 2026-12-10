@@ -114,6 +114,12 @@ def compress_image(src: Path, dst: Path, out_format: str, quality: int,
     """
     fmt = _target_format(Path(src), out_format)
     with PIL.Image.open(src) as img:
+        # Every save below writes the first frame only: an animation or a
+        # multi-page TIFF would lose the rest when the original is replaced.
+        if getattr(img, "n_frames", 1) > 1:
+            raise ValueError(
+                f"animated or multi-page image not supported: {src.name} "
+                "(file left unchanged to keep all frames)")
         if fmt == "JPEG":
             img = _to_rgb(img)
             img.save(dst, "JPEG", quality=quality, optimize=True)
