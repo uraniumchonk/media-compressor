@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import threading
 import time
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,6 +22,28 @@ _BACKUP_DIR = "__backup__"
 
 # Default CRF for CPU encoders not covered by QUALITY_PRESETS.
 _DEFAULT_CRF = {"libx264": 23, "libx265": 24, "libsvtav1": 30}
+
+
+def _tmp_path(src: Path, ext: str) -> Path:
+    """Unique temp path next to ``src``. The stem still ends with ``_tmp``
+    (so the scanner keeps excluding orphans), and the unique suffix makes
+    a collision with another temp file or an existing user file impossible.
+    """
+    while True:
+        cand = src.parent / f"{src.stem}_{uuid.uuid4().hex[:8]}_tmp{ext}"
+        if not cand.exists():
+            return cand
+
+
+def _drop_tmp(tmp: Path) -> None:
+    """Remove a failed or cancelled item's temp file. Best effort: an error
+    here must never replace the error that stopped the item. The name is
+    unique to this item (``_tmp_path``), so no other file can be hit; after a
+    successful replace the temp path no longer exists."""
+    try:
+        tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _fmt_size(nbytes: int) -> str:
@@ -137,8 +160,7 @@ def run_pipeline(items: list[FileItem], settings: Settings,
             crf = settings.custom_crf
 
         new_ext = None if settings.container == "keep" else "." + settings.container
-        tmp_path = item.path.parent / (
-            item.path.stem + "_tmp" + (new_ext or item.path.suffix))
+        tmp_path = _tmp_path(item.path, new_ext or item.path.suffix)
 
         # Determine mode + target bitrate
         mode = settings.mode
@@ -153,24 +175,29 @@ def run_pipeline(items: list[FileItem], settings: Settings,
                 if target_bitrate_k < 100:
                     target_bitrate_k = 100
 
-        compress_video(item.path, tmp_path, ffmpeg_path, settings.video_codec,
-                       settings.container, crf, audio_codec,
-                       mode=mode, target_bitrate_k=target_bitrate_k,
-                       preset=settings.encoder_preset,
-                       audio_bitrate=settings.audio_bitrate,
-                       max_height=settings.max_height,
-                       cancel_event=cancel_event)
+        try:
+            compress_video(item.path, tmp_path, ffmpeg_path,
+                           settings.video_codec, settings.container,
+                           crf, audio_codec,
+                           mode=mode, target_bitrate_k=target_bitrate_k,
+                           preset=settings.encoder_preset,
+                           audio_bitrate=settings.audio_bitrate,
+                           max_height=settings.max_height,
+                           cancel_event=cancel_event)
 
-        # skip_larger check
-        new_size = tmp_path.stat().st_size
-        if settings.skip_larger and new_size >= orig_size:
-            tmp_path.unlink(missing_ok=True)
-            item.status = "skipped"
-            log_cb(f"SKIP: {item.path.name} (not smaller)")
-            _tick()
-            return
+            # skip_larger check
+            new_size = tmp_path.stat().st_size
+            if settings.skip_larger and new_size >= orig_size:
+                tmp_path.unlink(missing_ok=True)
+                item.status = "skipped"
+                log_cb(f"SKIP: {item.path.name} (not smaller)")
+                _tick()
+                return
 
-        _finish(item, tmp_path, orig_size, new_size, new_ext)
+            _finish(item, tmp_path, orig_size, new_size, new_ext)
+        except Exception:
+            _drop_tmp(tmp_path)
+            raise
 
     def _process_image(item: FileItem) -> None:
         if _cancelled():
@@ -191,23 +218,27 @@ def run_pipeline(items: list[FileItem], settings: Settings,
         else:
             new_ext = None
 
-        tmp_path = item.path.parent / (
-            item.path.stem + "_tmp" + (new_ext or item.path.suffix))
+        tmp_path = _tmp_path(item.path, new_ext or item.path.suffix)
 
-        compress_image(item.path, tmp_path, out_format, settings.image_quality,
-                       remove_metadata=settings.remove_metadata,
-                       png_lossy=settings.png_lossy)
+        try:
+            compress_image(item.path, tmp_path, out_format,
+                           settings.image_quality,
+                           remove_metadata=settings.remove_metadata,
+                           png_lossy=settings.png_lossy)
 
-        # skip_larger check
-        new_size = tmp_path.stat().st_size
-        if settings.skip_larger and new_size >= orig_size:
-            tmp_path.unlink(missing_ok=True)
-            item.status = "skipped"
-            log_cb(f"SKIP: {item.path.name} (not smaller)")
-            _tick()
-            return
+            # skip_larger check
+            new_size = tmp_path.stat().st_size
+            if settings.skip_larger and new_size >= orig_size:
+                tmp_path.unlink(missing_ok=True)
+                item.status = "skipped"
+                log_cb(f"SKIP: {item.path.name} (not smaller)")
+                _tick()
+                return
 
-        _finish(item, tmp_path, orig_size, new_size, new_ext)
+            _finish(item, tmp_path, orig_size, new_size, new_ext)
+        except Exception:
+            _drop_tmp(tmp_path)
+            raise
 
     def _safe(fn, item: FileItem) -> None:
         try:
