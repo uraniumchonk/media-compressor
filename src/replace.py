@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
+
+_NEW_NAME_LOCK = threading.Lock()
 
 
 def _is_same_file(a: Path, b: Path) -> bool:
@@ -43,12 +46,18 @@ def replace_inplace(tmp: Path, dest: Path, new_ext: str | None = None,
       is renamed to the new name first (case-only rename, content
       preserved), and only then is tmp swapped in — so a failure can
       never destroy the original data.
+    - A different file already at the new name is never overwritten
+      (FileExistsError), and a template name may not leave dest's folder
+      (ValueError).
     - On failure: cleans up tmp (if present) and re-raises; the original
       file's content is always preserved (possibly under the new name).
     """
     try:
         if new_name is not None:
             new_path = dest.parent / new_name
+            if os.path.realpath(new_path.parent) != os.path.realpath(dest.parent):
+                raise ValueError(
+                    f"output name escapes the target folder: {new_name!r}")
         elif new_ext is not None:
             new_path = dest.with_suffix(new_ext)
         else:
@@ -61,10 +70,15 @@ def replace_inplace(tmp: Path, dest: Path, new_ext: str | None = None,
                 os.replace(dest, new_path)  # case-only rename
             os.replace(tmp, new_path)
             return new_path
-        os.replace(tmp, new_path)
+        # The pipeline's worker threads may aim two sources (a.png, a.webp)
+        # at one name (a.jpg): check and move under one lock.
+        with _NEW_NAME_LOCK:
+            if os.path.lexists(new_path):
+                raise FileExistsError(f"output already exists: {new_path}")
+            os.replace(tmp, new_path)
         dest.unlink()
         return new_path
-    except OSError:
+    except (OSError, ValueError):
         if tmp.exists():
             tmp.unlink()
         raise
