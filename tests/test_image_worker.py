@@ -11,6 +11,32 @@ def _make_rgb(size=(100, 100)):
     return PIL.Image.new("RGB", size, (200, 30, 30))
 
 
+@pytest.mark.parametrize("suffix", ["gif", "webp", "tif"])
+def test_keep_original_preserves_frames_and_pages(tmp_path, suffix):
+    source = tmp_path / f"source.{suffix}"
+    output = tmp_path / f"output.{suffix}"
+    first = _make_rgb()
+    second = PIL.Image.new("RGB", first.size, (30, 30, 200))
+    first.save(source, save_all=True, append_images=[second], duration=[130, 240], loop=2)
+
+    compress_image(source, output, out_format="keep", quality=80)
+
+    with PIL.Image.open(output) as saved:
+        assert saved.n_frames == 2
+        if suffix != "tif":
+            assert saved.info["loop"] == 2
+        for index, expected_duration in enumerate((130, 240)):
+            saved.seek(index)
+            saved.load()
+            if suffix != "tif":
+                assert saved.info["duration"] == expected_duration
+        assert saved.convert("RGB").getpixel((30, 30))[2] > 160
+
+    with pytest.raises(ValueError, match="lose frames or pages"):
+        compress_image(source, tmp_path / "output.jpg", out_format="jpg", quality=80)
+    assert not (tmp_path / "output.jpg").exists()
+
+
 def test_jpg_compression(tmp_path: Path):
     src = tmp_path / "src.jpg"
     dst = tmp_path / "dst.jpg"

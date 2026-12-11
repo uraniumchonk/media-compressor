@@ -124,6 +124,30 @@ def test_build_video_cmd_no_max_height():
     assert "-vf" not in cmd
 
 
+def test_build_video_cmd_nvenc_mp4_with_height_limit():
+    cmd = build_video_cmd(
+        input=Path("in.MP4"), output=Path("out.mp4"),
+        codec="h264_nvenc", container="mp4", crf=23, audio_codec="aac",
+        max_height=1080,
+    )
+    assert "-hwaccel" not in cmd
+    assert cmd[cmd.index("-c:v") + 1] == "h264_nvenc"
+    assert cmd[cmd.index("-vf") + 1] == r"scale=-2:min(ih\,1080)"
+    assert cmd[cmd.index("-pix_fmt") + 1] == "yuv420p"
+
+
+def test_nvenc_deinterlaces_before_scaling():
+    cmd = build_video_cmd(
+        input=Path("in.mp4"), output=Path("out.mp4"), codec="h264_nvenc",
+        container="mp4", crf=23, audio_codec="aac", max_height=1080,
+        deinterlace=True,
+    )
+    assert "-hwaccel" not in cmd
+    assert cmd[cmd.index("-vf") + 1] == (
+        r"bwdif=mode=send_frame:parity=auto:deint=interlaced,scale=-2:min(ih\,1080)"
+    )
+
+
 # --- probe -------------------------------------------------------------------
 
 def _fake_run(stdout: bytes, returncode: int = 0, stderr: bytes = b""):
@@ -146,6 +170,7 @@ def test_probe():
         result = probe(Path("in.mp4"))
     assert result["audio_codec"] == "aac"
     assert result["video_codec"] == "h264"
+    assert result["interlaced"] is False
 
 
 def test_probe_no_audio():

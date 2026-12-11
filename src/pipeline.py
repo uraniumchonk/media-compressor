@@ -11,7 +11,7 @@ from typing import Callable
 
 from .backup import backup_file
 from .cancel import CancelledError
-from .ffmpeg_util import find_ffmpeg, probe
+from .ffmpeg_util import find_ffmpeg, probe, resolve_video_container
 from .image_worker import compress_image
 from .models import FileItem, QUALITY_PRESETS, Settings
 from .replace import replace_inplace
@@ -78,7 +78,7 @@ def run_pipeline(items: list[FileItem], settings: Settings,
             stats_counter[(ext, action)] += 1
 
     def _finish(item: FileItem, tmp_path: Path, orig_size: int,
-            new_size: int, new_ext: str | None) -> None:
+                new_size: int, new_ext: str | None, *, overwrite: bool = True) -> None:
         """Shared post-compress: backup, replace, stats, log."""
         if settings.backup:
             backup_file(item.path)
@@ -89,7 +89,11 @@ def run_pipeline(items: list[FileItem], settings: Settings,
             out_ext = (new_ext or item.path.suffix).lstrip(".")
             new_name = settings.output_template.format(
                 stem=item.path.stem, ext=out_ext)
-        new_path = replace_inplace(tmp_path, item.path, new_ext, new_name)
+            if not overwrite and new_ext:
+                new_name = str(Path(new_name).with_suffix(new_ext))
+        with lock:
+            new_path = replace_inplace(tmp_path, item.path, new_ext, new_name,
+                                       overwrite=overwrite)
 
         # Record savings (keyed by the source extension)
         saved = orig_size - new_size
@@ -127,6 +131,8 @@ def run_pipeline(items: list[FileItem], settings: Settings,
             raise RuntimeError("ffmpeg not found")
         probe_info = probe(item.path)
         audio_codec = probe_info.get("audio_codec")
+        deinterlace = probe_info.get("interlaced", False)
+        subtitles = probe_info.get("subtitle_codecs", ())
         orig_bitrate = probe_info.get("video_bitrate")  # bits/s or None
         orig_size = item.path.stat().st_size
 
@@ -136,9 +142,18 @@ def run_pipeline(items: list[FileItem], settings: Settings,
         if settings.custom_crf_enabled:
             crf = settings.custom_crf
 
-        new_ext = None if settings.container == "keep" else "." + settings.container
+        requested_container = (item.path.suffix.lower().lstrip(".")
+                               if settings.container == "keep" else settings.container)
+        target = resolve_video_container(item.path, settings.container, settings.video_codec, subtitles)
+        changed_container = target != requested_container
+        container = target if changed_container else settings.container
+        if changed_container:
+            log_cb(f"{item.path.name}: using {target.upper()} for video or subtitle compatibility")
+        new_ext = None if container == "keep" else "." + container
+        # Include the original extension so clip.MP4 and clip.mp4 cannot
+        # share a temp output on a case-sensitive filesystem.
         tmp_path = item.path.parent / (
-            item.path.stem + "_tmp" + (new_ext or item.path.suffix))
+            item.path.name + "_tmp" + (new_ext or item.path.suffix))
 
         # Determine mode + target bitrate
         mode = settings.mode
@@ -153,13 +168,19 @@ def run_pipeline(items: list[FileItem], settings: Settings,
                 if target_bitrate_k < 100:
                     target_bitrate_k = 100
 
-        compress_video(item.path, tmp_path, ffmpeg_path, settings.video_codec,
-                       settings.container, crf, audio_codec,
-                       mode=mode, target_bitrate_k=target_bitrate_k,
-                       preset=settings.encoder_preset,
-                       audio_bitrate=settings.audio_bitrate,
-                       max_height=settings.max_height,
-                       cancel_event=cancel_event)
+        if deinterlace:
+            log_cb(f"Deinterlacing: {item.path.name}")
+        try:
+            compress_video(item.path, tmp_path, ffmpeg_path, settings.video_codec,
+                           container, crf, audio_codec,
+                           mode=mode, target_bitrate_k=target_bitrate_k,
+                           preset=settings.encoder_preset,
+                           audio_bitrate=settings.audio_bitrate,
+                           max_height=settings.max_height, deinterlace=deinterlace,
+                           subtitles=subtitles, cancel_event=cancel_event)
+        except CancelledError:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
         # skip_larger check
         new_size = tmp_path.stat().st_size
@@ -170,7 +191,8 @@ def run_pipeline(items: list[FileItem], settings: Settings,
             _tick()
             return
 
-        _finish(item, tmp_path, orig_size, new_size, new_ext)
+        _finish(item, tmp_path, orig_size, new_size, new_ext,
+                overwrite=not changed_container)
 
     def _process_image(item: FileItem) -> None:
         if _cancelled():
@@ -192,7 +214,7 @@ def run_pipeline(items: list[FileItem], settings: Settings,
             new_ext = None
 
         tmp_path = item.path.parent / (
-            item.path.stem + "_tmp" + (new_ext or item.path.suffix))
+            item.path.name + "_tmp" + (new_ext or item.path.suffix))
 
         compress_image(item.path, tmp_path, out_format, settings.image_quality,
                        remove_metadata=settings.remove_metadata,

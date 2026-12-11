@@ -27,6 +27,8 @@ def compress_video(
     audio_bitrate: int = 192,
     max_height: int = 0,
     cancel_event: threading.Event | None = None,
+    deinterlace: bool = False,
+    subtitles: tuple[str, ...] = (),
 ) -> None:
     """Transcode ``src`` to ``dst`` using ffmpeg.
 
@@ -45,6 +47,7 @@ def compress_video(
         src, dst, codec, container, crf, audio_codec,
         mode=mode, target_bitrate_k=target_bitrate_k,
         preset=preset, audio_bitrate=audio_bitrate, max_height=max_height,
+        deinterlace=deinterlace, subtitles=subtitles,
     )
     cmd[0] = ffmpeg_path
     # NOTE: stderr is captured as bytes and decoded with errors="replace" —

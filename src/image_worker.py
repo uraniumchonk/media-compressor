@@ -5,6 +5,13 @@ from pathlib import Path
 
 import PIL.Image
 
+try:
+    from pillow_heif import register_heif_opener
+except ImportError:
+    register_heif_opener = None
+else:
+    register_heif_opener()
+
 _SUFFIX_FORMAT = {
     ".png": "PNG",
     ".jpg": "JPEG",
@@ -14,6 +21,9 @@ _SUFFIX_FORMAT = {
     ".gif": "GIF",
     ".tiff": "TIFF",
     ".tif": "TIFF",
+    ".avif": "AVIF",
+    ".heic": "HEIF",
+    ".heif": "HEIF",
 }
 
 
@@ -101,6 +111,46 @@ def _quantize_png(img: PIL.Image.Image, strength: int) -> PIL.Image.Image:
     return img.quantize(colors=colors, method=PIL.Image.Quantize.MEDIANCUT)
 
 
+def _save_multiframe(img: PIL.Image.Image, dst: Path, fmt: str, quality: int,
+                     remove_metadata: bool, png_lossy: int) -> None:
+    if fmt != img.format:
+        raise ValueError("This output would lose frames or pages. Use Keep original.")
+    if fmt == "PNG" and png_lossy:
+        raise ValueError("Lossy PNG cannot preserve this animation. Use lossless PNG.")
+
+    frame_count = img.n_frames
+    options = {"save_all": True}
+    if fmt in {"GIF", "WEBP", "AVIF", "PNG"}:
+        if "loop" in img.info:
+            options["loop"] = img.info["loop"]
+        default_image = fmt == "PNG" and img.info.get("default_image", False)
+        if default_image:
+            options["default_image"] = True
+        durations = []
+        for index in range(int(bool(default_image)), frame_count):
+            img.seek(index)
+            img.load()
+            durations.append(img.info.get("duration", 0))
+        img.seek(0)
+        if any(durations):
+            options["duration"] = durations
+    if fmt in {"WEBP", "AVIF", "HEIF"}:
+        options["quality"] = quality
+    if fmt == "PNG":
+        if remove_metadata:
+            options.update(icc_profile=None, exif=b"")
+        else:
+            options["pnginfo"] = _pnginfo_from(img)
+    if fmt == "TIFF":
+        options["compression"] = "raw"
+    img.save(dst, fmt, **options)
+    with PIL.Image.open(dst) as saved:
+        if getattr(saved, "n_frames", 1) == frame_count:
+            return
+    dst.unlink()
+    raise ValueError("The image encoder changed the frame or page count. Original preserved.")
+
+
 def compress_image(src: Path, dst: Path, out_format: str, quality: int,
                    remove_metadata: bool = False, png_lossy: int = 0) -> None:
     """Compress ``src`` into ``dst``.
@@ -112,9 +162,13 @@ def compress_image(src: Path, dst: Path, out_format: str, quality: int,
     - png_lossy: 0 = off (lossless PNG); 1-9 = quantize to a palette
       (lossy). Higher strength = fewer colors = smaller file.
     """
+    if Path(src).suffix.lower() in {".heic", ".heif"} and register_heif_opener is None:
+        raise RuntimeError("Install pillow-heif from requirements.txt to read HEIC or HEIF.")
     fmt = _target_format(Path(src), out_format)
     with PIL.Image.open(src) as img:
-        if fmt == "JPEG":
+        if getattr(img, "n_frames", 1) > 1:
+            _save_multiframe(img, dst, fmt, quality, remove_metadata, png_lossy)
+        elif fmt == "JPEG":
             img = _to_rgb(img)
             img.save(dst, "JPEG", quality=quality, optimize=True)
         elif fmt == "PNG":
@@ -132,5 +186,7 @@ def compress_image(src: Path, dst: Path, out_format: str, quality: int,
                          pnginfo=_pnginfo_from(img))
         elif fmt == "WEBP":
             img.save(dst, "WEBP", quality=quality, method=4)
+        elif fmt in {"AVIF", "HEIF"}:
+            img.save(dst, fmt, quality=quality)
         else:
             img.save(dst)

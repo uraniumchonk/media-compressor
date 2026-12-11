@@ -12,14 +12,13 @@ Variant matrix:
   - normal png -> jpg       (photo.png -> jpg)     user question: no bug
   - case-only image         (PHOTO.JPG -> jpg)     Windows same-file case
   - in-place keep           (photo.png -> keep)    regression check
-  - Windows simulation      (patched normcase)     same-file branch E2E
+  - case-only name template (CLIP.MP4 -> clip.mp4) custom naming
   - mixed parallel batch    (4 files at once)      concurrency smoke test
 """
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import PIL.Image
 import PIL.PngImagePlugin
@@ -159,8 +158,8 @@ def test_video_case_only_ext_true_rename(tmp_path):
     final = tmp_path / "CLIP.mp4"
     assert final.exists(), "compressed file was deleted (the bug)"
     assert_valid_video(final)
-    assert not src.exists()
-    assert (tmp_path / "__backup__" / "CLIP.MP4").exists()
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {"CLIP.mp4"}
+    assert {p.name for p in (tmp_path / "__backup__").iterdir()} == {"CLIP.MP4"}
     assert_no_tmp_leftovers(tmp_path)
     assert items[0].path == final
     assert any(l.startswith("OK: CLIP.mp4") for l in logs)
@@ -248,7 +247,7 @@ def test_image_case_only_jpg(tmp_path):
     final = tmp_path / "PHOTO.jpg"
     assert final.exists(), "compressed file was deleted (the bug)"
     assert_valid_image(final, "JPEG")
-    assert not src.exists()
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {"PHOTO.jpg"}
     assert (tmp_path / "__backup__" / "PHOTO.JPG").exists()
     assert_no_tmp_leftovers(tmp_path)
     assert items[0].path == final
@@ -266,7 +265,7 @@ def test_image_case_only_png(tmp_path):
     final = tmp_path / "PHOTO.png"
     assert final.exists(), "compressed file was deleted (the bug)"
     assert_valid_image(final, "PNG")
-    assert not src.exists()
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {"PHOTO.png"}
     assert_no_tmp_leftovers(tmp_path)
 
 
@@ -301,27 +300,23 @@ def test_image_webp_to_jpg(tmp_path):
     assert_no_tmp_leftovers(tmp_path)
 
 
-def test_video_case_only_windows_sim(tmp_path):
-    """S9: Windows simulation — normcase folds case, so CLIP.MP4 and
-    clip.mp4 are the same file. Exercises the same-file branch end-to-end
-    through the real pipeline (rename + swap)."""
+def test_video_case_only_template(tmp_path):
+    """S9: Apply a template that changes only the filename's case."""
     src = tmp_path / "CLIP.MP4"
     make_video(src)
     items = [item_for(src, "video")]
 
-    with patch("src.replace.os.path.normcase",
-               side_effect=lambda p: p.lower()):
-        result, logs = run_quiet(items, base_settings(container="mp4"))
+    result, logs = run_quiet(items, base_settings(output_template="clip.mp4"))
 
     assert result["success"] == 1 and result["failed"] == 0
-    final = tmp_path / "CLIP.mp4"
+    final = tmp_path / "clip.mp4"
     assert final.exists(), "compressed file was deleted (the bug)"
     assert_valid_video(final)
-    assert not src.exists()
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {"clip.mp4"}
     assert (tmp_path / "__backup__" / "CLIP.MP4").exists()
     assert_no_tmp_leftovers(tmp_path)
     assert items[0].path == final
-    assert any(l.startswith("OK: CLIP.mp4") for l in logs)
+    assert any(l.startswith("OK: clip.mp4") for l in logs)
 
 
 def test_output_template_real_files(tmp_path):
@@ -370,13 +365,14 @@ def test_mixed_parallel_batch(tmp_path):
     assert_valid_video(v1)
     assert (tmp_path / "CLIP2.mp4").exists()
     assert_valid_video(tmp_path / "CLIP2.mp4")
-    assert not v2.exists()
     assert (tmp_path / "photo.jpg").exists()
     assert_valid_image(tmp_path / "photo.jpg", "JPEG")
     assert not i1.exists()
     assert (tmp_path / "PHOTO2.jpg").exists()
     assert_valid_image(tmp_path / "PHOTO2.jpg", "JPEG")
-    assert not i2.exists()
+    assert {p.name for p in tmp_path.iterdir() if p.is_file()} == {
+        "clip.mp4", "CLIP2.mp4", "photo.jpg", "PHOTO2.jpg",
+    }
     assert_no_tmp_leftovers(tmp_path)
     # item.path updated to the files that now exist
     assert items[0].path == v1

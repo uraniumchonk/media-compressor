@@ -42,7 +42,7 @@ def _mocks(tmp_path: Path, **mock_kw) -> dict:
         compress_video=MagicMock(side_effect=_fake_compress_video),
         compress_image=MagicMock(side_effect=_fake_compress_image),
         backup_file=MagicMock(return_value=tmp_path / "backup" / "x.bak"),
-        replace_inplace=MagicMock(side_effect=lambda tmp, dest, new_ext=None, new_name=None: dest),
+        replace_inplace=MagicMock(side_effect=lambda tmp, dest, new_ext=None, new_name=None, **kw: dest),
     )
     m.update(mock_kw)
     return m
@@ -212,7 +212,7 @@ def test_saved_by_ext(tmp_path):
 
 # -- output template ----------------------------------------------------------
 
-def _fake_replace(tmp, dest, new_ext=None, new_name=None):
+def _fake_replace(tmp, dest, new_ext=None, new_name=None, **kwargs):
     """A replace_inplace mock that actually moves the file, so item.path
     updates are observable."""
     if new_name is not None:
@@ -317,6 +317,7 @@ def test_delete_backups_no_backup_dir(tmp_path):
     a = tmp_path / "a.mp4"; a.write_bytes(b"x")
     items = [FileItem(a, "video", 1)]
     assert delete_backups(items) == []
+    assert a.exists()
 
 
 def test_unknown_files_excluded_from_total(tmp_path):
@@ -362,6 +363,8 @@ def test_forceful_cancel_kills_inflight(tmp_path):
     result_box: dict = {}
 
     def _slow_compress(src, dst, *a, **k):
+        assert k['cancel_event'] is cancel
+        dst.write_bytes(b'partial output')
         started.set()
         cancel.wait(timeout=10)
         raise CancelledError("cancelled")
@@ -388,3 +391,6 @@ def test_forceful_cancel_kills_inflight(tmp_path):
     assert r["cancelled"] == 1
     assert r["failed"] == 0
     assert items[0].status == "cancelled"
+
+    assert v.read_bytes() == b'x'
+    assert list(tmp_path.iterdir()) == [v]

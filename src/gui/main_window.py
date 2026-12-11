@@ -5,7 +5,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, QThread, Signal
+from PySide6.QtCore import Qt, QUrl, QThread, QTimer, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
 )
@@ -28,6 +29,10 @@ from src.models import IMAGE_EXTS, VIDEO_EXTS, FileItem
 from src.pipeline import delete_backups, run_pipeline, verify_files
 from src.scanner import scan_folder
 from src.test_worker import test_video, test_image
+
+
+_STATUS_REFRESH_MS = 10_000
+_FINISHED_STATUSES = {"done", "skipped", "cancelled", "failed"}
 
 
 def _classify_file(path: Path) -> FileItem:
@@ -90,10 +95,8 @@ class DropArea(QFrame):
 class _WorkerThread(QThread):
     """Runs the compression pipeline off the GUI thread."""
 
-    progress_signal = Signal(int, int)
     log_signal = Signal(str)
     result_signal = Signal(dict)
-    current_signal = Signal(str)
 
     def __init__(self, items: list[FileItem], settings,
                  cancel_event, parent=None):
@@ -106,9 +109,8 @@ class _WorkerThread(QThread):
         result = run_pipeline(
             self._items,
             self._settings,
-            progress_cb=lambda done, total: self.progress_signal.emit(done, total),
+            progress_cb=lambda done, total: None,
             log_cb=lambda msg: self.log_signal.emit(msg),
-            current_cb=lambda name: self.current_signal.emit(name),
             cancel_event=self._cancel_event,
         )
         self.result_signal.emit(result)
@@ -156,6 +158,8 @@ class MainWindow(QMainWindow):
         self._root = root or Path.cwd()
         self._worker: _WorkerThread | None = None
         self._test_worker: _TestThread | None = None
+        self._running_items: list[FileItem] | None = None
+        self._cancel_event: threading.Event | None = None
 
         central = QFrame()
         self.setCentralWidget(central)
@@ -208,6 +212,18 @@ class MainWindow(QMainWindow):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
 
+        self.status_label = QLabel("Ready")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                        QSizePolicy.Policy.Preferred)
+        self.status_label.setStyleSheet("color: #888;")
+        self.statusBar().addPermanentWidget(self.status_label, 1)
+
+        self._status_timer = QTimer(self)
+        self._status_timer.setInterval(_STATUS_REFRESH_MS)
+        self._status_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._status_timer.timeout.connect(self._refresh_status)
+
         self.compress_button = QPushButton("Compress")
         self.compress_button.setEnabled(False)
         self.compress_button.setMinimumWidth(110)
@@ -235,12 +251,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(action_bar)
 
         # 5. Status bar (built-in, always at the bottom of the window).
-        self.statusBar().showMessage("Ready")
         self.setMinimumSize(760, 480)
 
     # -- slots ----------------------------------------------------------
 
     def _on_files_loaded(self, items: list[FileItem]) -> None:
+        if self._running_items is not None:
+            return
         # Apply type / extension filters from settings.
         s = self.settings_panel.get_settings()
         if s.ext_filter:
@@ -254,7 +271,7 @@ class MainWindow(QMainWindow):
             items = [i for i in items if i.kind != "image"]
 
         self.file_table.set_items(items)
-        has_files = bool(items)
+        has_files = any(item.kind in ("video", "image") for item in items)
         self.compress_button.setEnabled(has_files)
         self.test_button.setEnabled(has_files)
         self.log_view.append_log(f"Loaded {len(items)} files")
@@ -262,7 +279,8 @@ class MainWindow(QMainWindow):
     def _on_compress(self) -> None:
         settings = self.settings_panel.get_settings()
         items = self.file_table.get_items()
-        if not items:
+        jobs = [item for item in items if item.kind in ("video", "image")]
+        if not jobs or self._running_items is not None:
             return
         if find_ffmpeg() is None:
             QMessageBox.critical(
@@ -274,43 +292,68 @@ class MainWindow(QMainWindow):
 
         self._compress_start = time.monotonic()
         self._cancel_event = threading.Event()
+        self._running_items = items
+        for item in jobs:
+            item.status = "pending"
         self.compress_button.setEnabled(False)
         self.test_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
-        self.progress_bar.setValue(0)
-        self.statusBar().showMessage("準備中…")
-        self._worker = _WorkerThread(items, settings, self._cancel_event, self)
-        self._worker.progress_signal.connect(self._on_progress)
+        self.progress_bar.setRange(0, len(jobs))
+        self._refresh_status()
+        self._worker = _WorkerThread(jobs, settings, self._cancel_event, self)
         self._worker.log_signal.connect(self.log_view.append_log)
-        self._worker.current_signal.connect(self._on_current)
         self._worker.result_signal.connect(self._on_done)
         self._worker.finished.connect(self._worker.deleteLater)
+        self._status_timer.start()
         self._worker.start()
 
     def _on_cancel(self) -> None:
         if self._cancel_event is not None:
             self._cancel_event.set()
             self.cancel_button.setEnabled(False)
-            # Forceful: the in-flight ffmpeg process is killed immediately,
-            # pending files are marked cancelled without waiting.
-            self.statusBar().showMessage("取消中… (立即終止進行中的工作)")
+            self._refresh_status()
 
-    def _on_current(self, name: str) -> None:
-        self.statusBar().showMessage(f"處理中: {name}")
+    def _refresh_status(self) -> None:
+        if self._running_items is None:
+            return
 
-    def _on_progress(self, done: int, total: int) -> None:
-        self.progress_bar.setMaximum(total)
+        active = []
+        done = 0
+        for row, item in enumerate(self._running_items):
+            status = item.status
+            cell = self.file_table.item(row, 3)
+            if cell is not None and cell.text() != status:
+                self.file_table.update_status(row, status)
+            if status == "processing":
+                active.append(item.path.name)
+            elif status in _FINISHED_STATUSES:
+                done += 1
+
+        total = self.progress_bar.maximum()
         self.progress_bar.setValue(done)
         elapsed = time.monotonic() - self._compress_start
-        if done > 0:
-            speed = done / elapsed if elapsed > 0 else 0
-            remaining = (total - done) / speed if speed > 0 else 0
-            self.statusBar().showMessage(
-                f"{done}/{total}  ({done * 100 // total}%)  "
-                f"{speed:.1f} 檔/秒  剩餘約 {remaining:.0f} 秒"
-            )
+        summary = f"{done}/{total}  ({done * 100 // total}%)  已用 {int(elapsed)} 秒"
+        cancelling = self._cancel_event is not None and self._cancel_event.is_set()
+        if cancelling:
+            current = "取消中…"
+        else:
+            current = "準備中…" if not done else "等待下一個檔案…"
+            if done and elapsed > 0 and done < total:
+                speed = done / elapsed
+                summary += f"  {speed:.2f} 檔/秒  剩餘約 {(total - done) / speed:.0f} 秒"
+        if active:
+            names = "、".join(active[:2])
+            if len(active) > 2:
+                names += f" 等 {len(active)} 個檔案"
+            current = f"{current}  {names}" if cancelling else f"處理中：{names}"
+        self.status_label.setToolTip("\n".join(active))
+        self.status_label.setText(f"{summary}\n{current}")
 
     def _on_done(self, result: dict) -> None:
+        self._status_timer.stop()
+        self._refresh_status()
+        self._running_items = None
+        self._cancel_event = None
         self.compress_button.setEnabled(True)
         self.test_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
@@ -319,7 +362,8 @@ class MainWindow(QMainWindow):
         # File verification: count at start vs. count at end. If files are
         # missing, list them and let the user decide about the backups:
         # OK = delete backups, KEEP = keep them (for restoring).
-        items = self.file_table.get_items()
+        items = [item for item in self.file_table.get_items()
+                 if item.kind in ("video", "image")]
         v = verify_files(items)
         if v["missing"]:
             miss_lines = [
@@ -373,6 +417,8 @@ class MainWindow(QMainWindow):
             lines.extend(f"  {p}" for p in result["failed_files"][:20])
             if result["failed"] > 20:
                 lines.append(f"  ... 及另外 {result['failed'] - 20} 個")
+        self.status_label.setToolTip("")
+        self.status_label.setText(lines[0] + f"  耗時 {elapsed:.1f} 秒")
         QMessageBox.information(self, "完成", "\n".join(lines))
 
     def _on_test(self) -> None:
