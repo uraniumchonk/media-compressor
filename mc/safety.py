@@ -156,11 +156,18 @@ def delete_backups(paths: list[Path]) -> list[Path]:
     ``paths`` are the ORIGINAL source locations (where the backups were
     written), not post-replace names. Returns the directories that were
     actually deleted.
+
+    A planted SYMLINK named ``__backup__`` is unlinked, never followed —
+    ``shutil.rmtree`` refuses symlinks (OSError) and following one could
+    delete a folder outside the tree.
     """
     dirs = {p.parent / BACKUP_DIR for p in paths}
     deleted: list[Path] = []
     for d in sorted(dirs):
-        if d.is_dir():
+        if d.is_symlink():
+            d.unlink(missing_ok=True)
+            deleted.append(d)
+        elif d.is_dir():
             shutil.rmtree(d)
             deleted.append(d)
     return deleted
