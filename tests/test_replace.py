@@ -99,20 +99,15 @@ def test_exact_match_ext_image(tmp_path):
     assert dest.read_text() == "COMPRESSED"
 
 
-# -- case-only difference (Windows: same file) ------------------------------
-# On Linux these names are distinct files, so we simulate the Windows
-# case-insensitive normcase to exercise the same-file code path; the real
-# file operations then run as a plain rename, which is exactly what the
-# Windows case-only rename does.
+# -- case-only difference ---------------------------------------------------
 
 @pytest.fixture
-def windows_normcase():
-    with patch("src.replace.os.path.normcase",
-               side_effect=lambda p: p.lower()):
+def same_file_rename():
+    with patch("src.replace._is_same_file", return_value=True):
         yield
 
 
-def test_case_only_video_windows_sim(tmp_path, windows_normcase):
+def test_case_only_video(tmp_path):
     """video.MP4 + new_ext '.mp4' on Windows: one file, must survive."""
     dest, tmp = _make_pair(tmp_path, "video.MP4")
 
@@ -121,11 +116,11 @@ def test_case_only_video_windows_sim(tmp_path, windows_normcase):
     assert result == tmp_path / "video.mp4"
     assert (tmp_path / "video.mp4").exists()
     assert (tmp_path / "video.mp4").read_text() == "COMPRESSED"
-    assert not (tmp_path / "video.MP4").exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"video.mp4"}
     assert not tmp.exists()
 
 
-def test_case_only_reverse_windows_sim(tmp_path, windows_normcase):
+def test_case_only_reverse(tmp_path):
     """video.mp4 + new_ext '.MP4' on Windows: one file, must survive."""
     dest, tmp = _make_pair(tmp_path, "video.mp4")
 
@@ -134,10 +129,10 @@ def test_case_only_reverse_windows_sim(tmp_path, windows_normcase):
     assert result == tmp_path / "video.MP4"
     assert (tmp_path / "video.MP4").exists()
     assert (tmp_path / "video.MP4").read_text() == "COMPRESSED"
-    assert not (tmp_path / "video.mp4").exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"video.MP4"}
 
 
-def test_case_only_image_windows_sim(tmp_path, windows_normcase):
+def test_case_only_image(tmp_path):
     """photo.JPG + new_ext '.jpg' on Windows: one file, must survive."""
     dest, tmp = _make_pair(tmp_path, "photo.JPG")
 
@@ -146,27 +141,29 @@ def test_case_only_image_windows_sim(tmp_path, windows_normcase):
     assert result == tmp_path / "photo.jpg"
     assert (tmp_path / "photo.jpg").exists()
     assert (tmp_path / "photo.jpg").read_text() == "COMPRESSED"
-    assert not (tmp_path / "photo.JPG").exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"photo.jpg"}
 
 
 # -- case-sensitive filesystem: true rename (Linux behaviour) ---------------
 
-def test_case_sensitive_true_rename(tmp_path):
-    """On a case-sensitive FS, .JPG -> .jpg is a real rename: new file
-    appears, old file disappears, no data loss."""
+def test_case_only_collision_preserves_two_files(tmp_path):
     dest, tmp = _make_pair(tmp_path, "photo.JPG")
+    target = tmp_path / "photo.jpg"
+    if target.exists():
+        pytest.skip("Directory cannot store both spellings as separate files")
+    target.write_text("OTHER")
 
-    result = replace_inplace(tmp, dest, new_ext=".jpg")
+    with pytest.raises(FileExistsError, match="Output already exists"):
+        replace_inplace(tmp, dest, new_ext=".jpg")
 
-    assert result == tmp_path / "photo.jpg"
-    assert (tmp_path / "photo.jpg").read_text() == "COMPRESSED"
-    assert not (tmp_path / "photo.JPG").exists()
+    assert dest.read_text() == "ORIGINAL"
+    assert target.read_text() == "OTHER"
     assert not tmp.exists()
 
 
 # -- failure paths in the same-file branch ----------------------------------
 
-def test_same_file_swap_failure_preserves_original(tmp_path, windows_normcase):
+def test_same_file_swap_failure_preserves_original(tmp_path, same_file_rename):
     """If the content swap fails after the case-only rename, the original
     data must still be on disk (under the new name) and tmp cleaned up."""
     dest, tmp = _make_pair(tmp_path, "video.MP4")
@@ -188,10 +185,11 @@ def test_same_file_swap_failure_preserves_original(tmp_path, windows_normcase):
     # Original content preserved under the new name, tmp cleaned up.
     assert (tmp_path / "video.mp4").exists()
     assert (tmp_path / "video.mp4").read_text() == "ORIGINAL"
+    assert {path.name for path in tmp_path.iterdir()} == {"video.mp4"}
     assert not tmp.exists()
 
 
-def test_same_file_rename_failure_no_change(tmp_path, windows_normcase):
+def test_same_file_rename_failure_no_change(tmp_path, same_file_rename):
     """If the case-only rename itself fails, nothing may change."""
     dest, tmp = _make_pair(tmp_path, "video.MP4")
 
@@ -211,7 +209,7 @@ def test_same_file_rename_failure_no_change(tmp_path, windows_normcase):
 
     assert dest.exists()
     assert dest.read_text() == "ORIGINAL"
-    assert not (tmp_path / "video.mp4").exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"video.MP4"}
     assert not tmp.exists()
 
 
@@ -240,7 +238,7 @@ def test_new_name_same_as_dest(tmp_path):
     assert dest.read_text() == "COMPRESSED"
 
 
-def test_new_name_case_only_windows_sim(tmp_path, windows_normcase):
+def test_new_name_case_only(tmp_path):
     """new_name differing only by case on Windows: same file, must survive."""
     dest, tmp = _make_pair(tmp_path, "CLIP.MP4")
 
@@ -248,7 +246,7 @@ def test_new_name_case_only_windows_sim(tmp_path, windows_normcase):
 
     assert (tmp_path / "clip.mp4").exists()
     assert (tmp_path / "clip.mp4").read_text() == "COMPRESSED"
-    assert not (tmp_path / "CLIP.MP4").exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"clip.mp4"}
 
 
 def test_new_name_wins_over_new_ext(tmp_path):
@@ -278,14 +276,11 @@ def test_is_same_file_different_ext(tmp_path):
     assert not _is_same_file(p, tmp_path / "a.mkv")
 
 
-def test_is_same_file_case_sensitive(tmp_path):
-    """On a case-sensitive FS, case variants are different files."""
+def test_is_same_file_follows_directory_case_sensitivity(tmp_path):
     p = tmp_path / "a.MP4"
     p.write_text("x")
-    assert not _is_same_file(p, tmp_path / "a.mp4")
-
-
-def test_is_same_file_case_insensitive_sim(tmp_path, windows_normcase):
-    p = tmp_path / "a.MP4"
-    p.write_text("x")
-    assert _is_same_file(p, tmp_path / "a.mp4")
+    other_spelling = tmp_path / "a.mp4"
+    same_entry = other_spelling.exists()
+    if not same_entry:
+        other_spelling.write_text("y")
+    assert _is_same_file(p, other_spelling) == same_entry

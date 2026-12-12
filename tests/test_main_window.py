@@ -1,12 +1,15 @@
 """Tests for src.gui.main_window and src.app."""
 import os
+import threading
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFrame, QPushButton, QScrollArea
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFrame, QMessageBox, QPushButton, QScrollArea
 
 from src.models import FileItem
 
@@ -129,3 +132,62 @@ def test_buttons_visible_after_run_start(window, app):
             f"{name} button below the visible window area "
             f"(bottom={top.y() + btn.height()}, window={window.height()})"
         )
+
+
+def test_main_window_can_shrink_with_a_populated_list_and_visible_settings(window, app):
+    window._on_files_loaded([
+        FileItem(Path(f"clip-{index}.mp4"), "video", 100) for index in range(150)
+    ])
+    window.settings_panel.mode_combo.setCurrentIndex(1)
+    window.status_label.setText("Processing: " + "clip_" * 80 + ".mp4")
+    window.resize(900, 640)
+    window.show()
+    app.processEvents()
+
+    assert window.size().toTuple() == (900, 640)
+    assert window.file_table.verticalScrollBar().maximum() > 0
+    settings_scroll = window.findChild(QScrollArea)
+    assert settings_scroll.widget() is window.settings_panel
+    settings_scroll.ensureWidgetVisible(window.settings_panel.ext_filter_edit)
+    assert settings_scroll.verticalScrollBar().value() > 0
+
+
+def test_compression_status_refreshes_while_file_is_running(window, tmp_path, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    source = tmp_path / "photo.jpg"
+    source.write_bytes(b"original")
+    item = FileItem(path=source, kind="image", size=source.stat().st_size)
+
+    def compress_image(src, dst, *args, **kwargs):
+        started.set()
+        if not release.wait(timeout=5):
+            raise TimeoutError("test did not release the worker")
+        dst.write_bytes(b"new")
+
+    monkeypatch.setattr("src.gui.main_window.find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr("src.pipeline.compress_image", compress_image)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    window._on_files_loaded([item])
+    assert window._status_timer.interval() == 10_000
+    window._status_timer.setInterval(10)
+    window._on_compress()
+    try:
+        assert started.wait(timeout=3)
+        QTest.qWait(100)
+        assert "處理中：photo.jpg" in window.status_label.text()
+        assert window.file_table.item(0, 3).text() == "processing"
+        assert window.progress_bar.value() == 0
+        window._on_cancel()
+        QTest.qWait(50)
+        assert "取消中" in window.status_label.text()
+    finally:
+        release.set()
+        deadline = time.monotonic() + 5
+        while window._status_timer.isActive() and time.monotonic() < deadline:
+            QTest.qWait(10)
+            time.sleep(0.01)
+    assert not window._status_timer.isActive()
+    assert window.progress_bar.value() == 1
+    assert window.file_table.item(0, 3).text() == "done"
+    assert "成功: 1" in window.status_label.text()

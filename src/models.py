@@ -12,9 +12,10 @@ QUALITY_PRESETS = {
 }
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv",
-              ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts", ".3gp"}
+              ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".3gp"}
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".gif", ".heic"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
+              ".gif", ".avif", ".heic", ".heif"}
 
 
 @dataclass

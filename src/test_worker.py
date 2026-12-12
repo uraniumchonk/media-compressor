@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from src.ffmpeg_util import build_video_cmd, find_ffmpeg
+from src.ffmpeg_util import build_video_cmd, find_ffmpeg, probe
 from src.image_worker import compress_image
 
 # Video test levels: (label, mode, crf, target_bitrate_k)
@@ -53,6 +53,11 @@ def test_video(src: Path, output_dir: Path, codec: str, log_cb) -> None:
     if ffmpeg_path is None:
         log_cb("ERROR: ffmpeg not found")
         return
+    try:
+        source = probe(src)
+    except (OSError, RuntimeError, ValueError) as exc:
+        log_cb(f"ERROR: {exc}")
+        return
 
     orig_size = src.stat().st_size
     log_cb(f"Original: {src.name} = {_fmt_size(orig_size)}")
@@ -63,8 +68,9 @@ def test_video(src: Path, output_dir: Path, codec: str, log_cb) -> None:
         out = output_dir / f"test_{label.replace(' ', '_').replace('(', '').replace(')', '')}.mp4"
         try:
             cmd = build_video_cmd(
-                src, out, codec, "mp4", crf, "aac",
+                src, out, codec, "mp4", crf, source["audio_codec"],
                 mode=mode, target_bitrate_k=bitrate_k,
+                deinterlace=source["interlaced"],
             )
             cmd[0] = ffmpeg_path
             result = subprocess.run(cmd, capture_output=True, timeout=120)

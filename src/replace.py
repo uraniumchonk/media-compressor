@@ -11,24 +11,20 @@ _NEW_NAME_LOCK = threading.Lock()
 def _is_same_file(a: Path, b: Path) -> bool:
     """True if ``a`` and ``b`` refer to the same file on this filesystem.
 
-    ``os.path.normcase`` folds case on case-insensitive filesystems
-    (Windows) and leaves it untouched on case-sensitive ones (POSIX), so
-    the comparison matches real filesystem semantics on both:
-
-    - Windows:  C:\\dir\\video.MP4 == C:\\dir\\video.mp4  (same file)
-    - Linux:    /dir/video.MP4    != /dir/video.mp4      (two files)
+    Compare the resolved spelling, since case sensitivity can vary by
+    directory. Use strings because WindowsPath equality folds case even
+    when the directory itself is case-sensitive.
     """
-    if a == b:
+    if str(a) == str(b):
         return True
     try:
-        return (os.path.normcase(str(a.resolve()))
-                == os.path.normcase(str(b.resolve())))
+        return str(a.resolve(strict=True)) == str(b.resolve(strict=True))
     except OSError:
         return False
 
 
 def replace_inplace(tmp: Path, dest: Path, new_ext: str | None = None,
-                    new_name: str | None = None) -> Path:
+                    new_name: str | None = None, *, overwrite: bool = True) -> Path:
     """Atomically replace ``dest`` with ``tmp``.
 
     - new_ext is None and new_name is None: os.replace(tmp, dest);
@@ -51,6 +47,9 @@ def replace_inplace(tmp: Path, dest: Path, new_ext: str | None = None,
       (ValueError).
     - On failure: cleans up tmp (if present) and re-raises; the original
       file's content is always preserved (possibly under the new name).
+    - The overwrite flag can only tighten: a different file already at
+      the new name is always refused (FileExistsError), overwrite=True
+      or not.
     """
     try:
         if new_name is not None:
@@ -71,10 +70,12 @@ def replace_inplace(tmp: Path, dest: Path, new_ext: str | None = None,
             os.replace(tmp, new_path)
             return new_path
         # The pipeline's worker threads may aim two sources (a.png, a.webp)
-        # at one name (a.jpg): check and move under one lock.
+        # at one name (a.jpg): check and move under one lock. A different
+        # file already at the target name is never overwritten; the
+        # overwrite flag can only tighten this, never relax it.
         with _NEW_NAME_LOCK:
             if os.path.lexists(new_path):
-                raise FileExistsError(f"output already exists: {new_path}")
+                raise FileExistsError(f"Output already exists: {new_path}")
             os.replace(tmp, new_path)
         dest.unlink()
         return new_path

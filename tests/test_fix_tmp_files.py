@@ -25,7 +25,7 @@ def _settings(**kw) -> Settings:
     return Settings(**base)
 
 
-def _consuming_replace(tmp, dest, new_ext=None, new_name=None):
+def _consuming_replace(tmp, dest, new_ext=None, new_name=None, *, overwrite=True):
     """replace_inplace stand-in that consumes the temp file like the real one."""
     os.replace(tmp, dest)
     return dest

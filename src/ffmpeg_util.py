@@ -6,11 +6,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
+_AVCHD_CONTAINERS = {"mts", "m2ts"}
+_MP4_SUBTITLE_CODECS = {"mov_text", "subrip", "text"}
+
 # Audio codecs each target container can carry without re-encoding.
 SUPPORTED_AUDIO = {
     "mp4": {"aac", "ac3", "mp3", "alac"},
     "mov": {"aac", "ac3", "mp3", "alac"},
     "mkv": {"aac", "ac3", "opus", "vorbis", "flac", "mp3"},
+    "m2ts": {"ac3"},
 }
 
 # Video encoder flags per codec. NVENC uses -cq; CPU encoders use -crf.
@@ -29,6 +33,23 @@ _CPU = {
 def find_ffmpeg() -> str | None:
     """Return the ffmpeg executable path from PATH, or None if absent."""
     return shutil.which("ffmpeg")
+
+
+def resolve_video_container(path: Path, container: str, codec: str,
+                            subtitles: tuple[str, ...]) -> str:
+    """Choose an output container that can carry the chosen video and subtitles."""
+    target = path.suffix.lower().lstrip(".") if container == "keep" else container
+    if target == "webm" and codec not in {"av1_nvenc", "libsvtav1"}:
+        target = "mp4"
+    if subtitles:
+        supported = {
+            "mp4": _MP4_SUBTITLE_CODECS, "mov": _MP4_SUBTITLE_CODECS,
+            "webm": {"webvtt"}, "mts": {"hdmv_pgs_subtitle"},
+            "m2ts": {"hdmv_pgs_subtitle"},
+        }
+        if target != "mkv" and not set(subtitles) <= supported.get(target, set()):
+            return "mkv"
+    return target
 
 
 def probe(path: Path, timeout: int = 120) -> dict:
@@ -59,12 +80,17 @@ def probe(path: Path, timeout: int = 120) -> dict:
     audio_codec = None
     video_codec = None
     video_bitrate = None
+    interlaced = False
+    subtitles = []
     for stream in data.get("streams", []):
         codec_type = stream.get("codec_type")
         if codec_type == "audio" and audio_codec is None:
             audio_codec = stream.get("codec_name")
+        elif codec_type == "subtitle":
+            subtitles.append(stream.get("codec_name") or "unknown")
         elif codec_type == "video" and video_codec is None:
             video_codec = stream.get("codec_name")
+            interlaced = stream.get("field_order") in {"tt", "bb", "tb", "bt"}
             br = stream.get("bit_rate")
             if br:
                 video_bitrate = int(br)
@@ -72,6 +98,8 @@ def probe(path: Path, timeout: int = 120) -> dict:
         "audio_codec": audio_codec,
         "video_codec": video_codec,
         "video_bitrate": video_bitrate,  # bits/s or None
+        "interlaced": interlaced,
+        "subtitle_codecs": tuple(subtitles),
     }
 
 
@@ -87,6 +115,8 @@ def build_video_cmd(
     preset: str = "medium",
     audio_bitrate: int = 192,
     max_height: int = 0,
+    deinterlace: bool = False,
+    subtitles: tuple[str, ...] = (),
 ) -> list[str]:
     """Build the ffmpeg command list for transcoding a video file.
 
@@ -95,12 +125,23 @@ def build_video_cmd(
     preset: x264/x265 speed preset (ultrafast..veryslow); ignored for NVENC.
     audio_bitrate: audio bitrate in kbps when the audio must be re-encoded.
     max_height: 0 = no limit; otherwise scale down (never up) to this height.
+    deinterlace: apply bwdif to frames marked as interlaced before scaling.
     """
+    source_container = input.suffix.lower().lstrip(".")
+    target_container = source_container if container == "keep" else container
+    if target_container in _AVCHD_CONTAINERS:
+        target_container = "m2ts"
+    resize = max_height > 0
+    filters = []
+    if deinterlace:
+        filters.append("bwdif=mode=send_frame:parity=auto:deint=interlaced")
+    if resize:
+        # Keep the aspect ratio and never upscale.
+        filters.append(rf"scale=-2:min(ih\,{max_height})")
     cmd = ["ffmpeg", "-y"]
-    # CUDA hwaccel decode only for NVENC codecs: CPU codecs must work on
-    # machines without a free/available GPU (forcing -hwaccel cuda makes
-    # ffmpeg fail with CUDA_ERROR_OUT_OF_MEMORY when the GPU is busy).
-    if codec in _NVENC:
+    # Decode M2TS in software for codec coverage. Software filters also
+    # need frames in system memory regardless of the input container.
+    if codec in _NVENC and source_container not in _AVCHD_CONTAINERS and not filters:
         cmd += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
     cmd += ["-i", str(input)]
 
@@ -141,28 +182,44 @@ def build_video_cmd(
             raise ValueError(f"Unsupported video codec: {codec}")
 
     # Audio handling.
-    target_container = (
-        input.suffix.lstrip(".") if container == "keep" else container
-    )
     if audio_codec is None:
         cmd += ["-an"]
     elif audio_codec in SUPPORTED_AUDIO.get(target_container, set()):
         cmd += ["-c:a", "copy"]
+    elif target_container == "m2ts":
+        # AC-3 only accepts specific bitrates.
+        ac3_bitrates = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160,
+                        192, 224, 256, 320, 384, 448, 512)
+        ac3_bitrate = min(ac3_bitrates, key=lambda rate: abs(rate - audio_bitrate))
+        cmd += ["-c:a", "ac3", "-b:a", f"{ac3_bitrate}k"]
+    elif target_container == "webm":
+        cmd += ["-c:a", "libopus", "-b:a", f"{audio_bitrate}k"]
     else:
         cmd += ["-c:a", "aac", "-b:a", f"{audio_bitrate}k"]
 
     # Map first video + optional audio stream.
     cmd += ["-map", "0:v:0", "-map", "0:a?"]
+    if subtitles:
+        cmd += ["-map", "0:s", "-c:s", "copy"]
+        if target_container in ("mp4", "mov"):
+            cmd += ["-c:s", "mov_text"]
+        elif target_container == "mkv":
+            cmd += ["-map", "0:t?", "-c:t", "copy"]
+            for index, subtitle_codec in enumerate(subtitles):
+                if subtitle_codec == "mov_text":
+                    cmd += [f"-c:s:{index}", "srt"]
 
-    # Optional downscale (never upscale): height = min(source, max_height),
-    # width auto (kept even). The comma in min() must be escaped for the
-    # filtergraph parser.
-    if max_height and max_height > 0:
-        cmd += ["-vf", f"scale=-2:min(ih\,{max_height})"]
+    if filters:
+        cmd += ["-vf", ",".join(filters)]
+        if codec == "h264_nvenc":
+            # Use 8-bit 4:2:0 for H.264 output on NVENC cards such as GTX 1660.
+            cmd += ["-pix_fmt", "yuv420p"]
 
     # Container-specific flags.
     if target_container in ("mp4", "mov"):
         cmd += ["-movflags", "+faststart"]
+    elif target_container == "m2ts":
+        cmd += ["-f", "mpegts", "-mpegts_m2ts_mode", "1"]
 
     cmd += [str(output)]
     return cmd
