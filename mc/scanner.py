@@ -17,9 +17,8 @@ from .models import (
     MediaKind,
     Settings,
 )
+from .safety import BACKUP_DIR, TEST_OUTPUT_DIR
 
-BACKUP_DIR = "__backup__"
-TEST_OUTPUT_DIR = "__test_output__"
 SKIP_DIRS = frozenset({BACKUP_DIR, TEST_OUTPUT_DIR})
 
 # Temp files written by the pipeline during compression (uuid stem + "_tmp").
