@@ -1,0 +1,3 @@
+# 開發/測試相依（跑 pytest 用；執行程式只需 requirements.txt）
+-r requirements.txt
+pytest>=8.0

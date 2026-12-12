@@ -55,13 +55,13 @@ mc/
 | 掃描 | 遞迴/非遞迴掃描、隱藏檔/`__backup__`/`__test_output__`/`_tmp` 排除、副檔名分類、定序 | scanner.py | scanner.py |
 | 掃描 | 載入過濾：include_video/include_image/ext_filter | main_window._on_files_loaded | scanner.filter_items |
 | 影片 | 編碼器：NVENC h264/hevc/av1＋CPU x264/x265/svtav1 | ffmpeg_util | models.VideoCodec + plans |
-| 影片 | 三模式：CRF / 目標碼率 / 原檔百分比（無碼率資訊退階 CRF、下限 100k） | pipeline._process_video | plans.resolve_rate |
+| 影片 | 三模式：CRF / 目標碼率 / 原檔百分比（無碼率資訊退階 CRF、下限 100k） | pipeline._process_video | plans.make_video_plan（含 percent 正規化修正） |
 | 影片 | 品質預設 high/balanced/smallest＋Custom CRF 0-63 覆蓋 | models/pipeline | models.QUALITY_PRESETS + plans |
-| 影片 | NVENC `-rc vbr -cq -b:v 0 -preset p4`；CPU `-crf -preset`；碼率模式 `-b:v/-maxrate 1.5x/-bufsize 2x` | build_video_cmd | plans.build_argv |
+| 影片 | NVENC `-rc vbr -cq -b:v 0 -preset p4`；CPU `-crf -preset`；碼率模式 `-b:v/-maxrate 1.5x/-bufsize 2x` | build_video_cmd | plans.build_video_cmd |
 | 影片 | `-hwaccel cuda` 僅 NVENC＋非 AVCHD 來源＋無濾鏡 | build_video_cmd | plans |
 | 影片 | 音訊：容器支援→copy；m2ts→最近合法 AC3 碼率；webm→libopus；預設 aac；無音軌→`-an` | build_video_cmd | plans |
 | 影片 | 容器：keep/mp4/mov/mkv；AVCHD(mts/m2ts)→m2ts＋`-f mpegts -mpegts_m2ts_mode 1`；mp4/mov `+faststart` | build_video_cmd | plans |
-| 影片 | 容器相容解析：webm 需 AV1 編碼（否則 mp4）；字幕相容（mp4/mov: mov_text/subrip/text；webm: webvtt；m2ts: hdmv_pgs）否則 mkv | resolve_video_container | plans.resolve_container |
+| 影片 | 容器相容解析：webm 需 AV1 編碼（否則 mp4）；字幕相容（mp4/mov: mov_text/subrip/text；webm: webvtt；m2ts: hdmv_pgs）否則 mkv | resolve_video_container | plans.resolve_video_container |
 | 影片 | 字幕映射：`-map 0:s -c:s copy`；mp4/mov→mov_text；mkv→＋附屬軌 `-map 0:t? -c:t copy`＋mov_text→srt 逐串 | build_video_cmd | plans |
 | 影片 | 交錯偵測→bwdif；max_height→`scale=-2:min(ih,H)`（只縮不放大）；h264_nvenc＋濾鏡→`-pix_fmt yuv420p` | probe/build_video_cmd | probe + plans |
 | 影片 | 強硬取消：0.1s 輪詢、kill、CancelledError；stderr 背景排空（bytes＋UTF-8 replace，cp950 安全）；probe 120s 逾時 | video_worker/probe | ffmpeg_runner + probe |
@@ -85,12 +85,14 @@ mc/
 
 ## 改進與修正（相對 v1 的行為差異）
 
-1. **修正**：`image_out=webp` 時舊版 `new_ext=None`，會把 WebP 資料寫進 `.png` 名稱的檔；v2 正確給 `.webp`。
-2. **修正**：Test levels 舊版永遠挑「第一個媒體檔」；v2 挑 GUI 目前選取列（無選取時退回首個）。
-3. **新增**：CLI（`python -m mc compress/scan/test`）、`--dry-run`（印 ffmpeg argv 不執行）、`--config`（Settings JSON 載入/匯出）。
-4. **新增**：Settings 範圍驗證、`MediaItem.error` 欄位（失敗原因隨 item 走，GUI/CLI 可直接顯示）。
-5. **去重**：`fmt_size` 4 份副本 → 1 份；狀態常數、副檔名表集中 models。
-6. 其餘全部**行為保持**：安全契約（不覆蓋、唯一暫檔、多幀保留、原子替換、強硬取消、cp950 解碼、skip_larger、備份、verify）一字不漏移植，並由移植測試證明。
+1. **修正（v1 真 bug）**：percent 模式下 v1 pipeline 算出目標碼率卻以 `mode="percent"` 傳進 `build_video_cmd`，而後者只認 `mode=="bitrate"`——percent 實際走 CRF、算出的碼率被靜默丟棄。v2 在 `make_video_plan` 正規化：percent＋已知碼率→BITRATE、percent＋未知碼率→CRF（保留退階），三層測試驗證。
+2. **修正**：`image_out=webp` 時 v1 `new_ext=None`，會把 WebP 資料寫進 `.png` 名稱的檔；v2 正確給 `.webp`。
+3. **修正**：v1 拖放載入遞迴硬編碼 `recursive=True`，忽略設定面板的遞迴勾選；v2 跟隨設定。
+4. **修正**：Test levels 舊版永遠挑「第一個媒體檔」；v2 挑 GUI 目前選取列（無選取時退回首個）。
+5. **新增**：CLI（`python -m mc scan/plan/compress/test-levels/config`）、`--dry-run`（印 ffmpeg argv 不執行）、`--config`（Settings JSON 載入/匯出）。
+6. **新增**：Settings 範圍驗證、`MediaItem.error` 欄位（失敗原因隨 item 走，GUI/CLI 可直接顯示）。
+7. **去重**：`fmt_size` 4 份副本 → 1 份；狀態常數、副檔名表集中 models。
+8. 其餘全部**行為保持**：安全契約（不覆蓋、唯一暫檔、多幀保留、原子替換、強硬取消、cp950 解碼、skip_larger、備份、verify）一字不漏移植，並由移植測試證明。
 
 ## 測試策略
 

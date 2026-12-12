@@ -46,6 +46,7 @@ if (Test-Path "icon.ico") {
     --windowed `
     --onefile `
     --name "MediaCompressor" `
+    --collect-submodules mc `
     $iconArg `
     main.py
 
