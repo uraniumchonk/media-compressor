@@ -353,7 +353,18 @@ QFrame#dropArea[dragActive="true"] {{
     border-color: {ACCENT}; background-color: rgba(167, 139, 250, 0.08);
     color: {ACCENT};
 }}
-QFrame#actionBar {{ border-top: 1px solid {BORDER_SUBTLE}; }}
+QFrame#dropArea QLabel {{ font-size: 13px; }}
+
+/* -- toolbar ---------------------------------------------------------------- */
+QFrame#toolbar {{
+    background-color: {SURFACE};
+    border-bottom: 1px solid {BORDER_SUBTLE};
+}}
+QLabel#brandLabel {{ font-weight: 700; font-size: 13px; }}
+QLabel#versionTag {{ color: {ACCENT}; font-size: 10px; font-weight: 600; }}
+QPushButton[role="ghost"]:checked {{
+    background-color: {SELECTION}; border-color: {ACCENT}; color: {TEXT};
+}}
 """
 
 

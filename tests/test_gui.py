@@ -108,6 +108,32 @@ def _noisy_png(path, size=(64, 64)):
 
 # -- widgets -----------------------------------------------------------------------
 
+def test_layout_toolbar_stack_and_toggles(app, tmp_path):
+    win = MainWindow()
+    win.show()
+    # empty state: the hero drop zone is the visible page
+    assert win.stack.currentWidget() is win.drop_area
+    assert win.file_table.isVisible() is False
+
+    src = _noisy_png(tmp_path / "a.png", size=(8, 8))
+    win._on_files_dropped([src])
+    assert win.stack.currentWidget() is win.file_table
+    assert win.file_table.isVisible()
+
+    # drawer toggles collapse / expand
+    win.log_toggle.setChecked(False)
+    win.settings_toggle.setChecked(False)
+    assert not win.log_view.isVisible()
+    assert not win.settings_scroll.isVisible()
+    win.log_toggle.setChecked(True)
+    win.settings_toggle.setChecked(True)
+    assert win.log_view.isVisible()
+    assert win.settings_scroll.isVisible()
+    # toolbar lives outside the splitters: buttons stay visible no matter
+    # how tall the settings form is
+    assert win.compress_button.isVisible()
+
+
 def test_log_view_appends_and_trims(app):
     view = LogView()
     view.append_log("hello")

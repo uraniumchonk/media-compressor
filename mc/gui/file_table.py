@@ -1,8 +1,10 @@
 """FileTable: a QTableWidget that displays and tracks MediaItems."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QBrush, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QHeaderView,
     QTableWidget,
@@ -15,12 +17,20 @@ from mc.util import fmt_size
 
 
 class FileTable(QTableWidget):
-    """Table with columns Name | Type | Size | Status for MediaItems."""
+    """Table with columns Name | Type | Size | Status for MediaItems.
+
+    Once files are on screen the TABLE itself is a drop target (the
+    empty-state hero drop zone gives way to it), so adding more files
+    never needs a dedicated strip.
+    """
 
     HEADERS = ["Name", "Type", "Size", "Status"]
 
+    files_dropped = Signal(list)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setAcceptDrops(True)
         self.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows)
         self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -30,6 +40,20 @@ class FileTable(QTableWidget):
         header = self.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+
+    # -- drop target ------------------------------------------------------
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = [Path(QUrl.toLocalFile(url))
+                 for url in event.mimeData().urls()]
+        paths = [p for p in paths if p.exists()]
+        if paths:
+            self.files_dropped.emit(paths)
+        event.acceptProposedAction()
 
     def set_items(self, items: list[MediaItem]) -> None:
         """Clear the table and populate rows from ``items``."""

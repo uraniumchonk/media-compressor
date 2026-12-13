@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
 )
 
@@ -170,55 +171,119 @@ class MainWindow(QMainWindow):
         central = QFrame()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(12, 12, 12, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        # 1. Drop area (compact, fixed height so it never grows).
-        self.drop_area = DropArea()
-        self.drop_area.files_dropped.connect(self._on_files_dropped)
-        self.drop_area.setFixedHeight(44)
-        layout.addWidget(self.drop_area)
+        # 1. Toolbar: fixed height, OUTSIDE every splitter — the action
+        # buttons can never be pushed off-screen by tall content (the v1
+        # contract, moved from the bottom row to the top).
+        toolbar = QFrame()
+        toolbar.setObjectName("toolbar")
+        toolbar.setFixedHeight(52)
+        tbar = QHBoxLayout(toolbar)
+        tbar.setContentsMargins(12, 8, 12, 8)
+        tbar.setSpacing(8)
 
-        # 2. Main area: file table | scrollable settings.
-        # The settings form is tall (20+ rows); putting it in a scroll area
-        # keeps its minimum height small, so the controls below can never be
+        brand = QLabel("Media Compressor")
+        brand.setObjectName("brandLabel")
+        tbar.addWidget(brand)
+        version = QLabel("v2")
+        version.setObjectName("versionTag")
+        tbar.addWidget(version)
+        tbar.addSpacing(12)
+
+        self.compress_button = QPushButton("Compress")
+        self.compress_button.setProperty("role", "primary")
+        self.compress_button.setEnabled(False)
+        self.compress_button.setMinimumWidth(110)
+        self.compress_button.clicked.connect(self._on_compress)
+        tbar.addWidget(self.compress_button)
+
+        self.test_button = QPushButton("Test levels")
+        self.test_button.setProperty("role", "ghost")
+        self.test_button.setEnabled(False)
+        self.test_button.setMinimumWidth(100)
+        self.test_button.setToolTip(
+            "Compress selected file at multiple quality levels for comparison")
+        self.test_button.clicked.connect(self._on_test)
+        tbar.addWidget(self.test_button)
+
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setProperty("role", "danger")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.setMinimumWidth(90)
+        self.cancel_button.clicked.connect(self._on_cancel)
+        tbar.addWidget(self.cancel_button)
+
+        tbar.addStretch(1)
+
+        self.log_toggle = QPushButton("Log")
+        self.log_toggle.setProperty("role", "ghost")
+        self.log_toggle.setCheckable(True)
+        self.log_toggle.setChecked(True)
+        self.log_toggle.setToolTip("Show / hide the log drawer")
+        self.log_toggle.toggled.connect(self._on_toggle_log)
+        tbar.addWidget(self.log_toggle)
+
+        self.settings_toggle = QPushButton("Settings")
+        self.settings_toggle.setProperty("role", "ghost")
+        self.settings_toggle.setCheckable(True)
+        self.settings_toggle.setChecked(True)
+        self.settings_toggle.setToolTip(
+            "Show / hide the settings inspector")
+        self.settings_toggle.toggled.connect(self._on_toggle_settings)
+        tbar.addWidget(self.settings_toggle)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFixedWidth(200)
+        tbar.addWidget(self.progress_bar)
+
+        layout.addWidget(toolbar)
+
+        # 2. Body: left = file list, right = settings inspector,
+        # bottom = log drawer.
+        # The settings form is tall (20+ rows); keeping it in a scroll area
+        # with a small minimum height means the toolbar can never be
         # pushed off-screen (the old fixed layout did exactly that).
         self.file_table = FileTable()
+        self.file_table.files_dropped.connect(self._on_files_dropped)
         self.settings_panel = SettingsPanel()
         self.settings_scroll = QScrollArea()
         self.settings_scroll.setWidgetResizable(True)
         self.settings_scroll.setWidget(self.settings_panel)
         self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.settings_scroll.setMinimumWidth(280)
+        self.settings_scroll.setMinimumWidth(260)
 
-        h_splitter = QSplitter(Qt.Horizontal)
-        h_splitter.addWidget(self.file_table)
-        h_splitter.addWidget(self.settings_scroll)
-        h_splitter.setStretchFactor(0, 3)
-        h_splitter.setStretchFactor(1, 2)
+        # The EMPTY state is the drop zone: a full-size dashed hero. After
+        # the first load the table takes over and accepts drops itself,
+        # so there is no wasted strip once files are on screen.
+        self.drop_area = DropArea()
+        self.drop_area.files_dropped.connect(self._on_files_dropped)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.drop_area)
+        self.stack.addWidget(self.file_table)
+        self.stack.setCurrentIndex(0)
 
-        # 3. Log view (resizable via the vertical splitter).
+        mid_splitter = QSplitter(Qt.Horizontal)
+        mid_splitter.addWidget(self.stack)
+        mid_splitter.addWidget(self.settings_scroll)
+        mid_splitter.setStretchFactor(0, 3)
+        mid_splitter.setStretchFactor(1, 2)
+        mid_splitter.setSizes([760, 320])
+
         self.log_view = LogView()
         self.log_view.setMinimumHeight(60)
 
-        v_splitter = QSplitter(Qt.Vertical)
-        v_splitter.addWidget(h_splitter)
-        v_splitter.addWidget(self.log_view)
-        v_splitter.setStretchFactor(0, 1)
-        v_splitter.setStretchFactor(1, 0)
-        v_splitter.setSizes([440, 140])
-        layout.addWidget(v_splitter, 1)
+        body_splitter = QSplitter(Qt.Vertical)
+        body_splitter.addWidget(mid_splitter)
+        body_splitter.addWidget(self.log_view)
+        body_splitter.setStretchFactor(0, 1)
+        body_splitter.setStretchFactor(1, 0)
+        body_splitter.setSizes([560, 140])
+        layout.addWidget(body_splitter, 1)
 
-        # 4. Action bar: fixed height, always visible. Buttons + progress
-        # bar share one row so they can never be squashed by the content
-        # above (the old layout let the settings form push them off-screen).
-        action_bar = QFrame()
-        action_bar.setObjectName("actionBar")
-        action_bar.setFixedHeight(48)
-        bar = QHBoxLayout(action_bar)
-        bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(8)
-
+        # 3. Status label: status bar at the very bottom, always visible.
         self.status_label = QLabel("Ready")
         self.status_label.setObjectName("statusLabel")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -231,37 +296,6 @@ class MainWindow(QMainWindow):
         self._status_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._status_timer.timeout.connect(self._refresh_status)
 
-        self.compress_button = QPushButton("Compress")
-        self.compress_button.setProperty("role", "primary")
-        self.compress_button.setEnabled(False)
-        self.compress_button.setMinimumWidth(110)
-        self.compress_button.clicked.connect(self._on_compress)
-
-        self.test_button = QPushButton("Test levels")
-        self.test_button.setProperty("role", "ghost")
-        self.test_button.setEnabled(False)
-        self.test_button.setMinimumWidth(110)
-        self.test_button.setToolTip(
-            "Compress selected file at multiple quality levels for comparison")
-        self.test_button.clicked.connect(self._on_test)
-
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setProperty("role", "danger")
-        self.cancel_button.setEnabled(False)
-        self.cancel_button.setMinimumWidth(90)
-        self.cancel_button.clicked.connect(self._on_cancel)
-
-        bar.addWidget(self.compress_button)
-        bar.addWidget(self.test_button)
-        bar.addWidget(self.cancel_button)
-        bar.addStretch(1)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setValue(0)
-        self.progress_bar.setFixedWidth(220)
-        bar.addWidget(self.progress_bar)
-        layout.addWidget(action_bar)
-
-        # 5. Status bar (built-in, always at the bottom of the window).
         self.setMinimumSize(760, 480)
 
     # -- slots ----------------------------------------------------------
@@ -277,6 +311,9 @@ class MainWindow(QMainWindow):
         items = filter_items(items, settings)
 
         self.file_table.set_items(items)
+        # empty state = hero drop zone; loaded = the table (which takes
+        # drops itself from now on)
+        self.stack.setCurrentIndex(1 if items else 0)
         has_files = any(item.kind in (MediaKind.VIDEO, MediaKind.IMAGE)
                         for item in items)
         self.compress_button.setEnabled(has_files)
@@ -322,6 +359,14 @@ class MainWindow(QMainWindow):
             self._cancel_event.set()
             self.cancel_button.setEnabled(False)
             self._refresh_status()
+
+    def _on_toggle_log(self, checked: bool) -> None:
+        """Collapse / expand the log drawer (splitter shrinks to the pane)."""
+        self.log_view.setVisible(checked)
+
+    def _on_toggle_settings(self, checked: bool) -> None:
+        """Collapse / expand the settings inspector."""
+        self.settings_scroll.setVisible(checked)
 
     def _refresh_status(self) -> None:
         if self._running_items is None:

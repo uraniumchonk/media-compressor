@@ -67,9 +67,9 @@ def test_apply_theme_on_app(app):
 
 def test_build_qss_covers_roles_and_assets():
     qss = theme.build_qss()
-    for selector in ('role="primary"', 'role="danger"', 'role="ghost"'
-                     if 'role="ghost"' in qss else 'QFrame#dropArea',
-                     "QFrame#dropArea", "QFrame#actionBar",
+    for selector in ('role="primary"', 'role="danger"', 'role="ghost"',
+                     "QFrame#dropArea", "QFrame#toolbar",
+                     "QLabel#brandLabel", "QLabel#versionTag",
                      "QLabel#statusLabel", "QProgressBar::chunk"):
         assert selector in qss, selector
     assets = theme._ensure_assets()
