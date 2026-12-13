@@ -2,22 +2,16 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+from PySide6.QtGui import QBrush
+from PySide6.QtWidgets import (
+    QHeaderView,
+    QTableWidget,
+    QTableWidgetItem,
+)
 
+from mc.gui.theme import STATUS_COLORS
 from mc.models import ItemStatus, MediaItem
 from mc.util import fmt_size
-
-
-# Status -> foreground color mapping (v1 parity for processing/done/failed,
-# plus colors for skipped/cancelled which v1 left uncolored).
-_STATUS_COLORS = {
-    ItemStatus.PROCESSING: QColor(Qt.GlobalColor.blue),
-    ItemStatus.DONE: QColor(Qt.GlobalColor.green),
-    ItemStatus.FAILED: QColor(Qt.GlobalColor.red),
-    ItemStatus.SKIPPED: QColor(Qt.GlobalColor.darkGray),
-    ItemStatus.CANCELLED: QColor(Qt.GlobalColor.darkYellow),
-}
 
 
 class FileTable(QTableWidget):
@@ -30,8 +24,12 @@ class FileTable(QTableWidget):
         self.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows)
         self.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.setAlternatingRowColors(True)
         self.setColumnCount(len(self.HEADERS))
         self.setHorizontalHeaderLabels(self.HEADERS)
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
 
     def set_items(self, items: list[MediaItem]) -> None:
         """Clear the table and populate rows from ``items``."""
@@ -76,9 +74,13 @@ class FileTable(QTableWidget):
         return item if isinstance(item, MediaItem) else None
 
     def _apply_status_color(self, row: int, status: ItemStatus | str) -> None:
-        """Apply the status foreground color to every cell in ``row``."""
+        """Apply the status foreground color to every cell in ``row``.
+
+        Colors live in ``mc.gui.theme.STATUS_COLORS`` (dark-readable
+        brights; v1's darkGray/darkYellow were invisible on dark).
+        """
         try:
-            color = _STATUS_COLORS.get(ItemStatus(status))
+            color = STATUS_COLORS.get(ItemStatus(status))
         except ValueError:
             color = None
         for col in range(self.columnCount()):

@@ -1,10 +1,19 @@
-"""LogView: a read-only QPlainTextEdit that appends timestamped log lines."""
+"""LogView: a read-only QPlainTextEdit that appends timestamped log lines.
+
+Lines are color-coded by severity (theme tokens): OK green, FAIL/ERROR
+red, SKIP muted, CANCELLED amber, TEST headers accent, everything else
+secondary. Markup is escaped, so plain-text semantics (toPlainText,
+trimming) are unchanged.
+"""
 from __future__ import annotations
 
 from datetime import datetime
+from html import escape
 
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QPlainTextEdit
+
+from mc.gui.theme import TEXT_MUTED, log_color_for
 
 
 class LogView(QPlainTextEdit):
@@ -22,7 +31,12 @@ class LogView(QPlainTextEdit):
         self.setFont(font)
 
     def append_log(self, msg: str) -> None:
-        """Append a timestamped log line and scroll to the bottom."""
+        """Append a timestamped, severity-colored log line; scroll to end."""
         timestamp = datetime.now().strftime("%H:%M:%S")
-        self.appendPlainText(f"[{timestamp}] {msg}")
+        color = log_color_for(msg)
+        html = (
+            f'<span style="color:{TEXT_MUTED};">[{timestamp}]</span> '
+            f'<span style="color:{color};">{escape(msg)}</span>'
+        )
+        self.appendHtml(html)
         self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())

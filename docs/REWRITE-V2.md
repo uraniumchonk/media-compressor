@@ -95,6 +95,7 @@ mc/
 8. 其餘全部**行為保持**：安全契約（不覆蓋、唯一暫檔、多幀保留、原子替換、強硬取消、cp950 解碼、skip_larger、備份、verify）一字不漏移植，並由移植測試證明。
 9. **符號連結加固**：`__backup__` 若被置換成符號連結，`delete_backups` 只 unlink 連結本身、絕不跟進樹外（加固前 `shutil.rmtree` 對符號連結會噴 OSError，且跟隨連結可能刪到樹外資料夾）。
 10. **已知行為（非 bug、與 v1 一致）**：掃描時 `resolve()` 路徑——資料夾內的符號連結檔會解析成**目標檔**就地壓縮（目標可能在拖入資料夾之外）；符號連結目錄則不會走訪（`os.walk` 預設不跟隨）。無資料遺失（目標仍走完整安全契約），但拖含外部連結的資料夾前要知道這點。由 `tests/test_hostile.py` 錨定此行為。
+11. **前端樣式重寫**（交付後追加）：`mc/gui/theme.py` 代管全部設計 token（zinc 暗色、luminance stepping、單一紫色強調色）＋ QPalette＋QSS；狀態色換暗底可讀亮色（v1 的 darkGray/darkYellow 在暗底看不見）；log 依嚴重度著色；拖放高亮；Fusion 基底確保跨平台 QSS 一致。8 個 theme 測試守 token 與接線。
 
 ## 測試策略
 

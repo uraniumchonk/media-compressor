@@ -71,19 +71,32 @@ class DropArea(QFrame):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.setFrameStyle(QFrame.StyledPanel)
-        self.setStyleSheet(
-            "QFrame { border: 2px dashed #888; border-radius: 6px; }"
-        )
+        self.setObjectName("dropArea")
+        self.setProperty("dragActive", False)
         layout = QVBoxLayout(self)
         label = QLabel("Drag folder or files here")
         label.setAlignment(Qt.AlignCenter)
         layout.addWidget(label)
 
+    def _set_drag_active(self, active: bool) -> None:
+        """Toggle the dragActive property; QSS repaints the border."""
+        if self.property("dragActive") == active:
+            return
+        self.setProperty("dragActive", active)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
+            self._set_drag_active(True)
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_drag_active(False)
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event: QDropEvent) -> None:
+        self._set_drag_active(False)
         paths = [Path(QUrl.toLocalFile(url))
                  for url in event.mimeData().urls()]
         paths = [p for p in paths if p.exists()]
@@ -157,8 +170,8 @@ class MainWindow(QMainWindow):
         central = QFrame()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 12, 12, 10)
+        layout.setSpacing(8)
 
         # 1. Drop area (compact, fixed height so it never grows).
         self.drop_area = DropArea()
@@ -200,16 +213,17 @@ class MainWindow(QMainWindow):
         # bar share one row so they can never be squashed by the content
         # above (the old layout let the settings form push them off-screen).
         action_bar = QFrame()
+        action_bar.setObjectName("actionBar")
         action_bar.setFixedHeight(48)
         bar = QHBoxLayout(action_bar)
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
 
         self.status_label = QLabel("Ready")
+        self.status_label.setObjectName("statusLabel")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored,
                                         QSizePolicy.Policy.Preferred)
-        self.status_label.setStyleSheet("color: #888;")
         self.statusBar().addPermanentWidget(self.status_label, 1)
 
         self._status_timer = QTimer(self)
@@ -218,11 +232,13 @@ class MainWindow(QMainWindow):
         self._status_timer.timeout.connect(self._refresh_status)
 
         self.compress_button = QPushButton("Compress")
+        self.compress_button.setProperty("role", "primary")
         self.compress_button.setEnabled(False)
         self.compress_button.setMinimumWidth(110)
         self.compress_button.clicked.connect(self._on_compress)
 
         self.test_button = QPushButton("Test levels")
+        self.test_button.setProperty("role", "ghost")
         self.test_button.setEnabled(False)
         self.test_button.setMinimumWidth(110)
         self.test_button.setToolTip(
@@ -230,6 +246,7 @@ class MainWindow(QMainWindow):
         self.test_button.clicked.connect(self._on_test)
 
         self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setProperty("role", "danger")
         self.cancel_button.setEnabled(False)
         self.cancel_button.setMinimumWidth(90)
         self.cancel_button.clicked.connect(self._on_cancel)
