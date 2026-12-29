@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, QThread, QTimer, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -25,7 +25,7 @@ from src.ffmpeg_util import find_ffmpeg
 from src.gui.file_table import FileTable
 from src.gui.log_view import LogView
 from src.gui.settings_panel import SettingsPanel
-from src.models import IMAGE_EXTS, VIDEO_EXTS, FileItem
+from src.models import IMAGE_EXTS, VIDEO_EXTS, FileItem, Settings
 from src.pipeline import delete_backups, run_pipeline, verify_files
 from src.scanner import scan_folder
 from src.test_worker import test_video, test_image
@@ -120,32 +120,22 @@ class _TestThread(QThread):
     """Runs the multi-level test compression off the GUI thread."""
 
     log_signal = Signal(str)
-    done_signal = Signal()
 
-    def __init__(self, src: Path, output_dir: Path, kind: str,
-                 codec: str, strength: int, log_cb, parent=None):
+    def __init__(self, target: FileItem, output_dir: Path, settings: Settings, parent=None):
         super().__init__(parent)
-        self._src = src
+        self._target = target
         self._output_dir = output_dir
-        self._kind = kind
-        self._codec = codec
-        self._strength = strength
-        self._log_cb = log_cb
+        self._settings = settings
 
     def run(self) -> None:
-        def _log(msg: str):
-            self.log_signal.emit(msg)
-            self._log_cb(msg)
-
         try:
-            if self._kind == "video":
-                test_video(self._src, self._output_dir, self._codec, _log)
+            self._output_dir.mkdir(exist_ok=True)
+            if self._target.kind == "video":
+                test_video(self._target.path, self._output_dir, self._settings, self.log_signal.emit)
             else:
-                test_image(self._src, self._output_dir, self._strength, _log)
+                test_image(self._target.path, self._output_dir, self._settings.png_lossy, self.log_signal.emit)
         except Exception as e:
-            _log(f"ERROR: {e}")
-        finally:
-            self.done_signal.emit()
+            self.log_signal.emit(f"ERROR: {e}")
 
 
 class MainWindow(QMainWindow):
@@ -256,7 +246,7 @@ class MainWindow(QMainWindow):
     # -- slots ----------------------------------------------------------
 
     def _on_files_loaded(self, items: list[FileItem]) -> None:
-        if self._running_items is not None:
+        if self._running_items is not None or self._test_worker is not None:
             return
         # Apply type / extension filters from settings.
         s = self.settings_panel.get_settings()
@@ -280,7 +270,7 @@ class MainWindow(QMainWindow):
         settings = self.settings_panel.get_settings()
         items = self.file_table.get_items()
         jobs = [item for item in items if item.kind in ("video", "image")]
-        if not jobs or self._running_items is not None:
+        if not jobs or self._running_items is not None or self._test_worker is not None:
             return
         if find_ffmpeg() is None:
             QMessageBox.critical(
@@ -424,7 +414,7 @@ class MainWindow(QMainWindow):
     def _on_test(self) -> None:
         """Compress the first selected file at multiple quality levels."""
         items = self.file_table.get_items()
-        if not items:
+        if not items or self._test_worker is not None or self._running_items is not None:
             return
         # Pick the first video or image item
         target = None
@@ -442,23 +432,25 @@ class MainWindow(QMainWindow):
             return
 
         output_dir = target.path.parent / "__test_output__"
-        output_dir.mkdir(exist_ok=True)
 
         self.test_button.setEnabled(False)
+        self.compress_button.setEnabled(False)
         self.log_view.append_log(f"=== TEST: {target.path.name} ===")
 
-        if target.kind == "video":
-            codec = self.settings_panel.video_codec_combo.currentData()
-            self._test_worker = _TestThread(target.path, output_dir, "video",
-                                            codec, 0, self.log_view.append_log, self)
-        else:
-            # Pass the current PNG lossy strength so the test covers it.
-            strength = self.settings_panel.png_lossy_strength_spin.value()
-            self._test_worker = _TestThread(target.path, output_dir, "image", "",
-                                            strength, self.log_view.append_log, self)
-        self._test_worker.done_signal.connect(self._on_test_done)
+        self._test_worker = _TestThread(target, output_dir, self.settings_panel.get_settings(), self)
+        self._test_worker.log_signal.connect(self.log_view.append_log, Qt.ConnectionType.QueuedConnection)
+        self._test_worker.finished.connect(self._on_test_done)
+        self._test_worker.finished.connect(self._test_worker.deleteLater)
         self._test_worker.start()
 
     def _on_test_done(self) -> None:
+        self.compress_button.setEnabled(True)
         self.test_button.setEnabled(True)
         self._test_worker = None
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._test_worker is not None:
+            self.status_label.setText("請等待 Test levels 完成後再關閉視窗。")
+            event.ignore()
+            return
+        super().closeEvent(event)

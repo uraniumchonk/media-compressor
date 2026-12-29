@@ -62,7 +62,7 @@ def probe(path: Path, timeout: int = 120) -> dict:
     """
     cmd = [
         "ffprobe", "-v", "quiet",
-        "-print_format", "json", "-show_streams",
+        "-print_format", "json", "-show_streams", "-show_format",
         str(path),
     ]
     # bytes + explicit UTF-8 decode: ffprobe emits UTF-8 JSON, but on
@@ -100,6 +100,7 @@ def probe(path: Path, timeout: int = 120) -> dict:
         "video_bitrate": video_bitrate,  # bits/s or None
         "interlaced": interlaced,
         "subtitle_codecs": tuple(subtitles),
+        "duration": data.get("format", {}).get("duration"),
     }
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.models import FileItem, Settings
 from src.pipeline import delete_backups, run_pipeline, verify_files
 
@@ -58,6 +60,19 @@ def test_all_success(tmp_path):
     assert result["failed"] == 0
     assert result["failed_files"] == []
     assert all(i.status == "done" for i in items)
+
+
+@pytest.mark.parametrize("mode", ["bitrate", "percent"])
+def test_bitrate_modes_send_calculated_kbps_to_encoder(tmp_path, mode):
+    item = _make_items(tmp_path)[0]
+    mocks = _mocks(tmp_path)
+    settings = _settings(mode=mode, target_bitrate=0.48, target_percent=6)
+    with patch.multiple("src.pipeline", **mocks):
+        result = run_pipeline([item], settings, progress_cb=MagicMock(), log_cb=MagicMock())
+    assert result["success"] == 1
+    kwargs = mocks["compress_video"].call_args.kwargs
+    assert kwargs["mode"] == "bitrate"
+    assert kwargs["target_bitrate_k"] == 480
 
 
 def test_single_failure(tmp_path):

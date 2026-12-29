@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -86,8 +87,10 @@ class SettingsPanel(QWidget):
         self.mode_combo.addItem("Percent of original", "percent")
         self.mode_combo.setCurrentIndex(0)
 
-        self.target_bitrate_spin = QSpinBox()
-        self.target_bitrate_spin.setRange(1, 100)
+        self.target_bitrate_spin = QDoubleSpinBox()
+        self.target_bitrate_spin.setDecimals(2)
+        self.target_bitrate_spin.setRange(0.10, 100)
+        self.target_bitrate_spin.setSingleStep(0.10)
         self.target_bitrate_spin.setValue(8)
         self.target_bitrate_spin.setSuffix(" Mbps")
         self.target_bitrate_spin.setVisible(False)

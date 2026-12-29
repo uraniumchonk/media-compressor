@@ -54,6 +54,11 @@ def test_change_container(panel):
     assert panel.get_settings().container == "mp4"
 
 
+def test_target_bitrate_accepts_fractional_mbps(panel):
+    panel.target_bitrate_spin.setValue(0.48)
+    assert panel.get_settings().target_bitrate == 0.48
+
+
 def test_change_image_quality_slider(panel):
     panel.image_quality_slider.setValue(50)
     assert panel.get_settings().image_quality == 50

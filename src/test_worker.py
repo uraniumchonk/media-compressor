@@ -1,11 +1,16 @@
 """Test worker: compress a single file at multiple quality levels for comparison."""
 from __future__ import annotations
 
+import math
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from src.ffmpeg_util import build_video_cmd, find_ffmpeg, probe
 from src.image_worker import compress_image
+from src.models import Settings
+
+_VIDEO_SAMPLE_SECONDS = 60
 
 # Video test levels: (label, mode, crf, target_bitrate_k)
 VIDEO_LEVELS = [
@@ -47,8 +52,8 @@ def _fmt_size(nbytes: int) -> str:
         return f"{nbytes / 1024 ** 3:.2f} GB"
 
 
-def test_video(src: Path, output_dir: Path, codec: str, log_cb) -> None:
-    """Compress a video at multiple levels; log sizes."""
+def test_video(src: Path, output_dir: Path, settings: Settings, log_cb) -> None:
+    """Compare quality levels using the same bounded sample of the source."""
     ffmpeg_path = find_ffmpeg()
     if ffmpeg_path is None:
         log_cb("ERROR: ffmpeg not found")
@@ -59,34 +64,51 @@ def test_video(src: Path, output_dir: Path, codec: str, log_cb) -> None:
         log_cb(f"ERROR: {exc}")
         return
 
-    orig_size = src.stat().st_size
-    log_cb(f"Original: {src.name} = {_fmt_size(orig_size)}")
-    log_cb(f"Codec: {codec}")
+    try:
+        duration = float(source.get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if not math.isfinite(duration) or duration < 0:
+        duration = 0
+    sample_seconds = min(duration, _VIDEO_SAMPLE_SECONDS) if duration else _VIDEO_SAMPLE_SECONDS
+    start = max(0, (duration - sample_seconds) / 2)
+    levels = VIDEO_LEVELS.copy()
+    if settings.custom_crf_enabled and not any(
+        mode == "crf" and crf == settings.custom_crf for _, mode, crf, _ in levels
+    ):
+        levels.insert(0, (f"CRF {settings.custom_crf} (custom)", "crf", settings.custom_crf, None))
+    log_cb(f"Original: {src.name} = {_fmt_size(src.stat().st_size)}")
+    log_cb(f"Codec: {settings.video_codec} | Sample: {start:.2f}s to {start + sample_seconds:.2f}s")
     log_cb("-" * 50)
 
-    for label, mode, crf, bitrate_k in VIDEO_LEVELS:
-        out = output_dir / f"test_{label.replace(' ', '_').replace('(', '').replace(')', '')}.mp4"
-        try:
-            cmd = build_video_cmd(
-                src, out, codec, "mp4", crf, source["audio_codec"],
-                mode=mode, target_bitrate_k=bitrate_k,
-                deinterlace=source["interlaced"],
-            )
-            cmd[0] = ffmpeg_path
-            result = subprocess.run(cmd, capture_output=True, timeout=120)
-            if result.returncode != 0:
-                err = result.stderr.decode("utf-8", errors="replace")
-                log_cb(f"  {label}: FAILED ({err[-100:]})")
-                continue
-            new_size = out.stat().st_size
-            delta = new_size - orig_size
-            pct = (delta / orig_size * 100) if orig_size else 0
-            sign = "+" if delta > 0 else ""
-            log_cb(f"  {label:<22} {_fmt_size(new_size):>10}  ({sign}{pct:.1f}%)")
-        except subprocess.TimeoutExpired:
-            log_cb(f"  {label}: TIMEOUT")
-        except Exception as e:
-            log_cb(f"  {label}: ERROR ({e})")
+    with TemporaryDirectory(dir=output_dir) as staging:
+        temp_clip = Path(staging) / "sample.mp4"
+        for label, mode, crf, bitrate_k in levels:
+            out = output_dir / f"test_{label.replace(' ', '_').replace('(', '').replace(')', '')}.mp4"
+            try:
+                cmd = build_video_cmd(
+                    src, temp_clip, settings.video_codec, "mp4", crf, source["audio_codec"],
+                    mode=mode, target_bitrate_k=bitrate_k, preset=settings.encoder_preset,
+                    max_height=settings.max_height, audio_bitrate=settings.audio_bitrate,
+                    deinterlace=source["interlaced"],
+                )
+                cmd[:1] = [ffmpeg_path, "-nostdin", "-loglevel", "error", "-ss", f"{start:.6f}"]
+                cmd[-1:-1] = ["-t", f"{sample_seconds:.6f}"]
+                result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+                if result.returncode != 0:
+                    err = result.stderr.decode("utf-8", errors="replace").strip()
+                    log_cb(f"  {label}: FAILED ({err[:1000] or result.returncode})")
+                    continue
+                new_size = temp_clip.stat().st_size
+                temp_clip.replace(out)
+                estimate = f" | Full video estimate: {_fmt_size(round(new_size * duration / sample_seconds))}" if duration else ""
+                log_cb(f"  {label:<22} Sample: {_fmt_size(new_size)}{estimate}")
+            except subprocess.TimeoutExpired:
+                log_cb(f"  {label}: TIMEOUT")
+            except (OSError, ValueError) as exc:
+                log_cb(f"  {label}: ERROR ({exc})")
+            finally:
+                temp_clip.unlink(missing_ok=True)
 
     log_cb("-" * 50)
     log_cb(f"Output dir: {output_dir}")

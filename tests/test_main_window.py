@@ -1,5 +1,6 @@
 """Tests for src.gui.main_window and src.app."""
 import os
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -191,3 +192,40 @@ def test_compression_status_refreshes_while_file_is_running(window, tmp_path, mo
     assert window.progress_bar.value() == 1
     assert window.file_table.item(0, 3).text() == "done"
     assert "成功: 1" in window.status_label.text()
+
+
+def test_video_levels_limit_sample_and_recover_after_failed_level(window, tmp_path, monkeypatch):
+    source = tmp_path / "long.mp4"
+    source.write_bytes(b"original")
+    commands = []
+
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        Path(cmd[-1]).write_bytes(b"sample")
+        return subprocess.CompletedProcess(cmd, int(len(commands) == 1), stderr=b"test failure")
+
+    monkeypatch.setattr("src.gui.main_window.find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr("src.test_worker.find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr("src.test_worker.probe", lambda path: {
+        "duration": "300", "audio_codec": "aac", "interlaced": False,
+    })
+    monkeypatch.setattr("src.test_worker.VIDEO_LEVELS", [("CRF 23", "crf", 23, None)])
+    monkeypatch.setattr("src.test_worker.subprocess.run", run)
+    window._on_files_loaded([FileItem(source, "video", 8)])
+    window.settings_panel.custom_crf_check.setChecked(True)
+    window.settings_panel.custom_crf_spin.setValue(22)
+    window._on_test()
+    worker = window._test_worker
+    assert worker.wait(5000)
+    QTest.qWait(20)
+
+    assert len(commands) == 2
+    for cmd in commands:
+        assert float(cmd[cmd.index("-ss") + 1]) == 120
+        assert float(cmd[cmd.index("-t") + 1]) == 60
+    assert commands[0][commands[0].index("-cq") + 1] == "22"
+    assert list((tmp_path / "__test_output__").iterdir()) == [tmp_path / "__test_output__" / "test_CRF_23.mp4"]
+    assert "FAILED" in window.log_view.toPlainText()
+    assert "Full video estimate" in window.log_view.toPlainText()
+    assert window._test_worker is None
+    assert window.test_button.isEnabled() and window.compress_button.isEnabled()

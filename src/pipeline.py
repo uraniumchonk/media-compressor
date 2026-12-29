@@ -182,11 +182,12 @@ def run_pipeline(items: list[FileItem], settings: Settings,
         mode = settings.mode
         target_bitrate_k = None
         if mode == "bitrate":
-            target_bitrate_k = settings.target_bitrate * 1000  # Mbps -> kbps
+            target_bitrate_k = round(settings.target_bitrate * 1000)  # Mbps -> kbps
         elif mode == "percent":
             if orig_bitrate is None:
                 mode = "crf"
             else:
+                mode = "bitrate"
                 target_bitrate_k = int(orig_bitrate / 1000 * settings.target_percent / 100)
                 if target_bitrate_k < 100:
                     target_bitrate_k = 100

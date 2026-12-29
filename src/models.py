@@ -32,7 +32,7 @@ class Settings:
     container: str = "keep"  # "keep" / "mp4" / "mov" / "mkv"
     quality: str = "balanced"  # key into QUALITY_PRESETS
     mode: str = "crf"  # "crf" / "bitrate" / "percent"
-    target_bitrate: int = 8  # Mbps (bitrate mode)
+    target_bitrate: float = 8.0  # Mbps (bitrate mode)
     target_percent: int = 50  # % of original (percent mode)
     custom_crf_enabled: bool = False  # use custom_crf instead of the preset
     custom_crf: int = 23  # CRF value when custom_crf_enabled
